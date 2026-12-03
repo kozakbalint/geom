@@ -984,11 +984,11 @@ void TubularDemo::renderUI() {
             ImGui::Checkbox("Radical Centers (R_i)", &showRadicalCenters2D);
         }
     } else {
-        if (ImGui::CollapsingHeader("Paper Style Quick Switch", ImGuiTreeNodeFlags_DefaultOpen)) {
-            if (ImGui::Button("Paper Shaded View", ImVec2(-1, 26))) {
+        if (ImGui::CollapsingHeader("Quick Switch", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::Button("Shaded View", ImVec2(-1, 26))) {
                 applyPaperShadedStyle();
             }
-            if (ImGui::Button("Paper Structural View", ImVec2(-1, 26))) {
+            if (ImGui::Button("Structural View", ImVec2(-1, 26))) {
                 applyPaperStructuralStyle();
             }
         }
