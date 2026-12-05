@@ -37,7 +37,9 @@ out vec4 finalColor;
 
 void main()
 {
+    // Culling is disabled, so flip the normal when viewing the tube interior through an open rim
     vec3 N = normalize(fragNormal);
+    if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(camPos - fragPosition);
     vec3 L = normalize(lightDir);
     vec3 LFill = normalize(vec3(-0.6, -0.4, 0.5));

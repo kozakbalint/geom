@@ -37,6 +37,16 @@ void TubularDemo::init() {
 
 void TubularDemo::destroy() {
     unloadGpuMeshes();
+    if (surfaceMaterial.maps != nullptr) {
+        // UnloadMaterial also unloads the attached Blinn-Phong shader
+        UnloadMaterial(surfaceMaterial);
+        surfaceMaterial = { 0 };
+        blinnPhongShader = { 0 };
+    }
+    if (wireMaterial.maps != nullptr) {
+        UnloadMaterial(wireMaterial);
+        wireMaterial = { 0 };
+    }
     if (blinnPhongShader.id > 0) {
         UnloadShader(blinnPhongShader);
         blinnPhongShader = { 0 };
@@ -122,6 +132,8 @@ void TubularDemo::recomputeSkin() {
         currentSkin3D.isValid = false;
         currentSkin2D.errorMessage = "Add at least 2 spheres/circles.";
         currentSkin3D.errorMessage = "Add at least 2 spheres/circles.";
+        currentDisk2D = {};
+        currentDisk3D = {};
         unloadGpuMeshes();
         return;
     }
@@ -354,7 +366,7 @@ void TubularDemo::handleInput2D() {
             spheres[selectedSphereIndex].center.y -= delta.y / camera2D.zoom; // Y is UP
             recomputeSkin();
         }
-        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
             inputState = InputState::IDLE;
             statusMessage = "Circle moved.";
         }
@@ -368,14 +380,14 @@ void TubularDemo::handleInput2D() {
             spheres[selectedSphereIndex].radius = std::max(0.05f, newR);
             recomputeSkin();
         }
-        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
             inputState = InputState::IDLE;
             statusMessage = "Circle radius updated.";
         }
     }
 
-    // Delete key
-    if (IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE)) {
+    // Delete key (ignored while an ImGui text field has keyboard focus)
+    if (!ImGui::GetIO().WantCaptureKeyboard && (IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE))) {
         if (selectedSphereIndex >= 0 && selectedSphereIndex < (int)spheres.size()) {
             spheres.erase(spheres.begin() + selectedSphereIndex);
             selectedSphereIndex = -1;
@@ -433,13 +445,19 @@ void TubularDemo::handleInput3D() {
 }
 
 void TubularDemo::drawGrid2D() {
+    // Keep grid cells between 16 and 128 pixels wide across zoom levels
     float spacing = 0.5f;
+    while (spacing * camera2D.zoom < 16.0f) spacing *= 2.0f;
+    while (spacing * camera2D.zoom > 128.0f) spacing *= 0.5f;
     Color gridColor = { 38, 45, 58, 255 };
 
-    float startX = floorf((camera2D.target.x - 12.0f) / spacing) * spacing;
-    float endX = startX + 24.0f;
-    float startY = floorf((camera2D.target.y - 12.0f) / spacing) * spacing;
-    float endY = startY + 24.0f;
+    // Cover exactly the visible world region (Y is UP, so top-left maps to max Y)
+    Vector2 topLeft = screenToWorld2D({ 0.0f, 0.0f });
+    Vector2 bottomRight = screenToWorld2D({ (float)GetScreenWidth(), (float)GetScreenHeight() });
+    float startX = floorf(topLeft.x / spacing) * spacing;
+    float endX = bottomRight.x + spacing;
+    float startY = floorf(bottomRight.y / spacing) * spacing;
+    float endY = topLeft.y + spacing;
 
     for (float x = startX; x <= endX; x += spacing) {
         Vector2 p1 = worldToScreen2D({ x, startY });
@@ -862,7 +880,14 @@ void TubularDemo::renderScene3D() {
 }
 
 void TubularDemo::render() {
-    if (!ImGui::GetIO().WantCaptureMouse) {
+    // Keep the 2D canvas centered when the window is resized
+    camera2D.offset = { (float)GetScreenWidth() * 0.5f, (float)GetScreenHeight() * 0.5f };
+
+    // An active drag keeps receiving input even when the cursor passes over the UI,
+    // otherwise the button release is missed and the drag gets stuck
+    bool isDragging2D = currentMode == ViewMode::MODE_2D &&
+        (inputState == InputState::DRAGGING_CENTER || inputState == InputState::DRAGGING_RADIUS);
+    if (!ImGui::GetIO().WantCaptureMouse || isDragging2D) {
         if (currentMode == ViewMode::MODE_2D) {
             handleInput2D();
         } else {
@@ -1059,6 +1084,7 @@ void TubularDemo::renderUI() {
                 if (ImGui::Button(("Delete##" + std::to_string(i)).c_str())) {
                     spheres.erase(spheres.begin() + i);
                     if (selectedSphereIndex == (int)i) selectedSphereIndex = -1;
+                    else if (selectedSphereIndex > (int)i) --selectedSphereIndex;
                     recomputeSkin();
                     break;
                 }

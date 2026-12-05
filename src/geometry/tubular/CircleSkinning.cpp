@@ -604,19 +604,12 @@ SphereSkinningResult3D CircleSkinning::computeSkinning3D(
         Vector3 N_A = cA.normal;
         Vector3 N_B = cB.normal;
 
-        // Synchronize phi angle between circles cA and cB using reference vector e (Section 4)
-        Vector3 e = Vector3CrossProduct(N_A, N_B);
-        if (Vector3Length(e) < 1e-4f) {
-            Vector3 ref = (fabsf(N_A.y) < 0.9f) ? Vector3{ 0.0f, 1.0f, 0.0f } : Vector3{ 1.0f, 0.0f, 0.0f };
-            e = Vector3Normalize(Vector3CrossProduct(N_A, ref));
-        } else {
-            e = Vector3Normalize(e);
-        }
-
-        Vector3 uA = Vector3Normalize(Vector3CrossProduct(e, N_A));
-        Vector3 vA = e;
-        Vector3 uB = Vector3Normalize(Vector3CrossProduct(e, N_B));
-        Vector3 vB = e;
+        // Synchronize phi using the parallel-transported frames of the touching circles, so that
+        // adjacent patches sample each shared circle at identical angles (no cracks or rib jumps)
+        Vector3 uA = cA.u;
+        Vector3 vA = cA.v;
+        Vector3 uB = cB.u;
+        Vector3 vB = cB.v;
 
         float hA = Vector3DotProduct(Vector3Subtract(cA.center, sphA.center), N_A);
         float hB = Vector3DotProduct(Vector3Subtract(cB.center, sphB.center), N_B);
@@ -654,8 +647,27 @@ SphereSkinningResult3D CircleSkinning::computeSkinning3D(
                 patch.vertices[idx].position = pos;
             }
         }
+    }
 
-        // Compute smooth normals using finite differences on the grid
+    // 5. Smooth normals via finite differences. At patch boundaries the stencil reaches into the
+    // neighbouring patch, so both sides of a shared touching circle get identical normals.
+    for (size_t i = 0; i < n - 1; ++i) {
+        auto& patch = result.patches[i];
+        const auto& sphA = spheres[i];
+        const auto& sphB = spheres[i + 1];
+
+        auto positionAt = [&](int stepT, int stepPhi) {
+            if (stepT < 0) {
+                return (i > 0) ? result.patches[i - 1].vertices[(K - 1) * (M + 1) + stepPhi].position
+                               : patch.vertices[stepPhi].position;
+            }
+            if (stepT > K) {
+                return (i + 1 < n - 1) ? result.patches[i + 1].vertices[1 * (M + 1) + stepPhi].position
+                                       : patch.vertices[K * (M + 1) + stepPhi].position;
+            }
+            return patch.vertices[stepT * (M + 1) + stepPhi].position;
+        };
+
         for (int stepT = 0; stepT <= K; ++stepT) {
             float tFrac = (float)stepT / (float)K;
             Vector3 spineCenter = Vector3Add(Vector3Scale(sphA.center, 1.0f - tFrac), Vector3Scale(sphB.center, tFrac));
@@ -663,13 +675,11 @@ SphereSkinningResult3D CircleSkinning::computeSkinning3D(
             for (int stepPhi = 0; stepPhi <= M; ++stepPhi) {
                 int idx = stepT * (M + 1) + stepPhi;
 
-                int tNext = std::min(stepT + 1, K);
-                int tPrev = std::max(stepT - 1, 0);
                 int phiNext = (stepPhi < M) ? stepPhi + 1 : 1;
                 int phiPrev = (stepPhi > 0) ? stepPhi - 1 : M - 1;
 
-                Vector3 dPosT = Vector3Subtract(patch.vertices[tNext * (M + 1) + stepPhi].position, patch.vertices[tPrev * (M + 1) + stepPhi].position);
-                Vector3 dPosPhi = Vector3Subtract(patch.vertices[stepT * (M + 1) + phiNext].position, patch.vertices[stepT * (M + 1) + phiPrev].position);
+                Vector3 dPosT = Vector3Subtract(positionAt(stepT + 1, stepPhi), positionAt(stepT - 1, stepPhi));
+                Vector3 dPosPhi = Vector3Subtract(positionAt(stepT, phiNext), positionAt(stepT, phiPrev));
 
                 Vector3 norm = Vector3CrossProduct(dPosPhi, dPosT);
                 if (Vector3Length(norm) < 1e-4f) norm = { 0.0f, 1.0f, 0.0f };
