@@ -31,8 +31,9 @@ void TubularDemo::init() {
     wireMaterial = LoadMaterialDefault();
     wireMaterial.maps[MATERIAL_MAP_DIFFUSE].color = Color{ 20, 24, 30, 200 };
 
-    // Load initial S-curve preset
-    loadPreset(0);
+    currentMode = ViewMode::MODE_2D;
+    recomputeSkin();
+    statusMessage = "2D Canvas: Click to place circle center, or select a preset.";
 }
 
 void TubularDemo::destroy() {
@@ -218,7 +219,6 @@ void TubularDemo::loadPreset(int presetIndex) {
             { {  0.810f, -1.080f, -0.100f }, 0.162f }, // 18: Hook curling left
             { {  0.486f, -0.936f,  0.000f }, 0.144f }  // 19: End 2 terminating rim
         };
-        currentMode = ViewMode::MODE_3D;
         applyPaperShadedStyle();
         camera3D.position = { 0.0f, 0.0f, 6.2f };
         camera3D.target = { 0.0f, 0.0f, 0.0f };
@@ -254,7 +254,6 @@ void TubularDemo::loadPreset(int presetIndex) {
             { {  0.300f, -1.176f,  0.000f }, 0.084f }, // 19: Curving down/left
             { {  0.132f, -1.272f,  0.000f }, 0.066f }  // 20: Inner spiral tip
         };
-        currentMode = ViewMode::MODE_3D;
         applyPaperShadedStyle();
         camera3D.position = { 0.0f, 0.0f, 6.2f };
         camera3D.target = { 0.0f, 0.0f, 0.0f };
