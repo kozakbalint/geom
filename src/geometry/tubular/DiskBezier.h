@@ -8,8 +8,9 @@
 namespace core {
 
 enum class BezierDegreeMode {
-    PIECEWISE_CUBIC_SPLINE = 0,
-    SINGLE_BEZIER = 1
+    PIECEWISE_CUBIC_SPLINE = 0, // Catmull-Rom tangents, C1
+    SINGLE_BEZIER = 1,
+    NATURAL_CUBIC_SPLINE = 2    // Natural spline tangents, C2: continuous curvature at joints
 };
 
 enum class EndCapStyle {

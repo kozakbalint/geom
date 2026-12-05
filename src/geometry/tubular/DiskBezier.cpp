@@ -51,6 +51,38 @@ std::vector<Vector2> Build2DEndCap(
     return pts;
 }
 
+// Tangents of the C2 natural cubic spline (uniform parameterization) through `values`.
+// Solves v[i-1] + 4 v[i] + v[i+1] = 3 (p[i+1] - p[i-1]) with natural end conditions
+// 2 v[0] + v[1] = 3 (p[1] - p[0]) and v[n-2] + 2 v[n-1] = 3 (p[n-1] - p[n-2]) via the Thomas algorithm.
+std::vector<float> NaturalSplineTangents(const std::vector<float>& values) {
+    size_t n = values.size();
+    std::vector<float> v(n, 0.0f);
+    if (n < 2) return v;
+
+    std::vector<float> diag(n, 4.0f), rhs(n);
+    diag[0] = 2.0f;
+    diag[n - 1] = 2.0f;
+    rhs[0] = 3.0f * (values[1] - values[0]);
+    rhs[n - 1] = 3.0f * (values[n - 1] - values[n - 2]);
+    for (size_t i = 1; i < n - 1; ++i) {
+        rhs[i] = 3.0f * (values[i + 1] - values[i - 1]);
+    }
+
+    // Forward elimination (all off-diagonal entries are 1)
+    for (size_t i = 1; i < n; ++i) {
+        float m = 1.0f / diag[i - 1];
+        diag[i] -= m;
+        rhs[i] -= m * rhs[i - 1];
+    }
+
+    // Back substitution
+    v[n - 1] = rhs[n - 1] / diag[n - 1];
+    for (size_t i = n - 1; i-- > 0;) {
+        v[i] = (rhs[i] - v[i + 1]) / diag[i];
+    }
+    return v;
+}
+
 } // anonymous namespace
 
 void DiskBezier::evaluateBezier2D(
@@ -315,7 +347,7 @@ DiskBezierResult2D DiskBezier::computeSkinning2D(
             result.skin.rightPoints[i] = { pRight, tanVec };
         }
     } else {
-        // Piecewise Cubic Spline in R^(2+1) with Catmull-Rom tangents for C1 continuity
+        // Piecewise Cubic Spline in R^(2+1): Catmull-Rom tangents (C1) or natural spline tangents (C2)
         result.diagnostics.degree = 3;
         size_t nSegments = n - 1;
 
@@ -328,7 +360,20 @@ DiskBezierResult2D DiskBezier::computeSkinning2D(
         }
 
         std::vector<Pt3D> v(n);
-        if (n == 2) {
+        if (config.mode == BezierDegreeMode::NATURAL_CUBIC_SPLINE) {
+            std::vector<float> xs(n), ys(n), rs(n);
+            for (size_t i = 0; i < n; ++i) {
+                xs[i] = pts[i].x;
+                ys[i] = pts[i].y;
+                rs[i] = pts[i].r;
+            }
+            std::vector<float> vx = NaturalSplineTangents(xs);
+            std::vector<float> vy = NaturalSplineTangents(ys);
+            std::vector<float> vr = NaturalSplineTangents(rs);
+            for (size_t i = 0; i < n; ++i) {
+                v[i] = { vx[i], vy[i], vr[i] };
+            }
+        } else if (n == 2) {
             Pt3D d = { pts[1].x - pts[0].x, pts[1].y - pts[0].y, pts[1].r - pts[0].r };
             v[0] = d;
             v[1] = d;
@@ -513,7 +558,22 @@ DiskBezierResult3D DiskBezier::computeSkinning3D(
         }
 
         std::vector<Pt4D> v(n);
-        if (n == 2) {
+        if (config.mode == BezierDegreeMode::NATURAL_CUBIC_SPLINE) {
+            std::vector<float> xs(n), ys(n), zs(n), rs(n);
+            for (size_t i = 0; i < n; ++i) {
+                xs[i] = pts[i].x;
+                ys[i] = pts[i].y;
+                zs[i] = pts[i].z;
+                rs[i] = pts[i].r;
+            }
+            std::vector<float> vx = NaturalSplineTangents(xs);
+            std::vector<float> vy = NaturalSplineTangents(ys);
+            std::vector<float> vz = NaturalSplineTangents(zs);
+            std::vector<float> vr = NaturalSplineTangents(rs);
+            for (size_t i = 0; i < n; ++i) {
+                v[i] = { vx[i], vy[i], vz[i], vr[i] };
+            }
+        } else if (n == 2) {
             Pt4D d = { pts[1].x - pts[0].x, pts[1].y - pts[0].y, pts[1].z - pts[0].z, pts[1].r - pts[0].r };
             v[0] = d;
             v[1] = d;

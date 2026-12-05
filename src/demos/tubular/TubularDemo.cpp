@@ -925,10 +925,11 @@ void TubularDemo::renderUI() {
             }
 
             if (currentAlgorithm == TubularAlgorithm::DISK_BEZIER) {
-                int degIdx = (bezierDegreeMode == core::BezierDegreeMode::PIECEWISE_CUBIC_SPLINE) ? 0 : 1;
-                const char* degModes[] = { "Piecewise Cubic Spline (C1)", "Single Bézier (Hull)" };
+                // Combo order matches the BezierDegreeMode enum values
+                int degIdx = static_cast<int>(bezierDegreeMode);
+                const char* degModes[] = { "Piecewise Cubic Spline (C1)", "Single Bézier (Hull)", "Natural Cubic Spline (C2)" };
                 if (grid.combo("Bézier Mode", &degIdx, degModes, IM_ARRAYSIZE(degModes))) {
-                    bezierDegreeMode = (degIdx == 0) ? core::BezierDegreeMode::PIECEWISE_CUBIC_SPLINE : core::BezierDegreeMode::SINGLE_BEZIER;
+                    bezierDegreeMode = static_cast<core::BezierDegreeMode>(degIdx);
                     recomputeSkin();
                 }
 
