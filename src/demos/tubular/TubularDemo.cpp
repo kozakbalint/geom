@@ -135,6 +135,8 @@ void TubularDemo::recomputeSkin() {
         currentSkin3D.errorMessage = "Add at least 2 spheres/circles.";
         currentDisk2D = {};
         currentDisk3D = {};
+        violations2D.clear();
+        violations3D.clear();
         unloadGpuMeshes();
         return;
     }
@@ -145,6 +147,9 @@ void TubularDemo::recomputeSkin() {
     for (const auto& s : spheres) {
         circles2D.push_back({ { s.center.x, s.center.y }, s.radius });
     }
+    violations2D = core::CircleSkinning::checkAdmissible(circles2D);
+    violations3D = core::CircleSkinning::checkAdmissible3D(spheres);
+
     if (currentAlgorithm == TubularAlgorithm::CIRCLE_SKINNING) {
         currentSkin2D = core::CircleSkinning::computeSkinning(circles2D, tangentScale, curveResolution2D);
         currentSkin3D = core::CircleSkinning::computeSkinning3D(spheres, tangentScale, phiResolution3D, tResolution3D);
@@ -172,6 +177,34 @@ void TubularDemo::recomputeSkin() {
     }
 
     uploadGpuMeshes();
+}
+
+const std::vector<core::AdmissibilityViolation>& TubularDemo::activeViolations() const {
+    static const std::vector<core::AdmissibilityViolation> none;
+    if (currentAlgorithm != TubularAlgorithm::CIRCLE_SKINNING) return none;
+    return (currentMode == ViewMode::MODE_2D) ? violations2D : violations3D;
+}
+
+bool TubularDemo::isInadmissible(int index) const {
+    for (const auto& v : activeViolations()) {
+        if (std::find(v.indices.begin(), v.indices.end(), index) != v.indices.end()) return true;
+    }
+    return false;
+}
+
+void TubularDemo::drawAdmissibilityBadge() {
+    const auto& violations = activeViolations();
+    if (violations.empty()) return;
+
+    std::string text = "Not admissible: " + std::to_string(violations.size()) +
+        (violations.size() == 1 ? " issue" : " issues") + " (see panel), skin may self-intersect";
+    const int fontSize = 15;
+    int width = MeasureText(text.c_str(), fontSize) + 20;
+    // Bottom right, just above the status banner (the settings window covers the left side)
+    int x = GetScreenWidth() - width - 10;
+    int y = GetScreenHeight() - 32 - 30;
+    DrawRectangleRounded({ (float)x, (float)y, (float)width, 24.0f }, 0.3f, 6, Color{ 230, 126, 34, 230 });
+    DrawText(text.c_str(), x + 10, y + 5, fontSize, Color{ 20, 20, 20, 255 });
 }
 
 void TubularDemo::loadPreset(int presetIndex) {
@@ -638,6 +671,7 @@ void TubularDemo::renderScene2D() {
             float screenRadius = spheres[i].radius * camera2D.zoom;
             bool isSelected = ((int)i == selectedSphereIndex);
             bool isHovered = ((int)i == hoveredSphereIndex);
+            bool isFlagged = isInadmissible((int)i);
 
             // Translucent fill
             Color fillColor = isSelected ? Color{ 52, 152, 219, 70 } : Color{ 255, 255, 255, 25 };
@@ -646,6 +680,10 @@ void TubularDemo::renderScene2D() {
             // Perimeter outline - using DrawCircleLinesV with float screenRadius (no phantom circles!)
             Color outlineColor = isSelected ? Color{ 52, 152, 219, 255 } : (isHovered ? Color{ 241, 196, 15, 255 } : Color{ 160, 175, 195, 180 });
             DrawCircleLinesV(screenCenter, screenRadius, outlineColor);
+            if (isFlagged) {
+                // Thick orange ring marks circles involved in a Definition 1 violation
+                DrawRing(screenCenter, screenRadius - 1.5f, screenRadius + 1.5f, 0.0f, 360.0f, 72, Color{ 230, 126, 34, 230 });
+            }
 
             // Center point
             DrawCircleV(screenCenter, 3.5f, isSelected ? Color{ 231, 76, 60, 255 } : Color{ 236, 240, 241, 255 });
@@ -732,8 +770,10 @@ void TubularDemo::draw3DSpheres() {
     for (size_t i = 0; i < spheres.size(); ++i) {
         const auto& s = spheres[i];
         bool isSelected = ((int)i == selectedSphereIndex);
+        bool isFlagged = isInadmissible((int)i);
 
-        Color wireColor = isSelected ? Color{ 52, 152, 219, 180 } : Color{ 140, 160, 180, 80 };
+        Color wireColor = isSelected ? Color{ 52, 152, 219, 180 }
+            : (isFlagged ? Color{ 230, 126, 34, 200 } : Color{ 140, 160, 180, 80 });
         DrawSphereWires(s.center, s.radius, 14, 14, wireColor);
         DrawSphere(s.center, 0.04f, isSelected ? Color{ 231, 76, 60, 255 } : Color{ 236, 240, 241, 200 });
     }
@@ -873,6 +913,13 @@ void TubularDemo::renderScene3D() {
     // Draw 3D spheres
     if (showSpheres3D) {
         draw3DSpheres();
+    } else {
+        // Offending spheres stay visible even when the sphere overlay is off
+        for (size_t i = 0; i < spheres.size(); ++i) {
+            if (isInadmissible((int)i)) {
+                DrawSphereWires(spheres[i].center, spheres[i].radius, 14, 14, Color{ 230, 126, 34, 200 });
+            }
+        }
     }
 
     drawControlPolygon3D();
@@ -904,6 +951,8 @@ void TubularDemo::render() {
         renderScene3D();
         EndMode3D();
     }
+
+    drawAdmissibilityBadge();
 
     // Status overlay banner at bottom
     int screenW = GetScreenWidth();
@@ -945,6 +994,19 @@ void TubularDemo::renderUI() {
             if (diag.hasSwallowing) {
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.65f, 0.0f, 1.0f));
                 ImGui::TextWrapped("Notice: Swallowing condition detected (||c'|| < |r'|)");
+                ImGui::PopStyleColor();
+            }
+        } else if (spheres.size() >= 2) {
+            const auto& violations = activeViolations();
+            if (violations.empty()) {
+                ImGui::TextColored(ImVec4(0.3f, 0.85f, 0.45f, 1.0f), "Admissible (Definition 1 satisfied)");
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.65f, 0.0f, 1.0f));
+                ImGui::TextWrapped("Not admissible, the skin may self-intersect:");
+                for (const auto& v : violations) {
+                    ImGui::Bullet();
+                    ImGui::TextWrapped("%s", v.message.c_str());
+                }
                 ImGui::PopStyleColor();
             }
         }

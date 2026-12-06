@@ -19,6 +19,36 @@ Vector2 NormalizeSafe(const Vector2& v, const Vector2& fallback = { 1.0f, 0.0f }
     return fallback;
 }
 
+Vector3 NormalizeSafe3D(const Vector3& v, const Vector3& fallback = { 1.0f, 0.0f, 0.0f }) {
+    float len = Vector3Length(v);
+    if (len > 1e-6f) {
+        return Vector3Scale(v, 1.0f / len);
+    }
+    return fallback;
+}
+
+// Any unit vector orthogonal to the unit vector `d`
+Vector3 AnyPerpendicular(const Vector3& d) {
+    Vector3 ref = (fabsf(d.x) < 0.9f) ? Vector3{ 1.0f, 0.0f, 0.0f } : Vector3{ 0.0f, 1.0f, 0.0f };
+    return Vector3Normalize(Vector3CrossProduct(d, ref));
+}
+
+// Evenly distributed unit vectors on the sphere (Fibonacci lattice)
+std::vector<Vector3> FibonacciSphere(int count) {
+    std::vector<Vector3> pts(count);
+    const float golden = PI * (1.0f + sqrtf(5.0f));
+    for (int k = 0; k < count; ++k) {
+        float polar = acosf(1.0f - 2.0f * (k + 0.5f) / count);
+        float azimuth = golden * (k + 0.5f);
+        pts[k] = { cosf(azimuth) * sinf(polar), sinf(azimuth) * sinf(polar), cosf(polar) };
+    }
+    return pts;
+}
+
+std::string Label(const char* kind, int index) {
+    return std::string(kind) + " " + std::to_string(index + 1);
+}
+
 // Compute external bitangent contact points on c1 for pair (c1, c2)
 void ComputeExternalBitangentContacts(
     const CircleData& c1,
@@ -140,6 +170,256 @@ bool CircleSkinning::computeRadicalCenter(
     return true;
 }
 
+bool CircleSkinning::computeApolloniusContacts(
+    const CircleData& c1,
+    const CircleData& c2,
+    const CircleData& c3,
+    Vector2& outA,
+    Vector2& outB
+) {
+    // Cyclography: a circle (X, Y, rho) touches circle j iff (X - xj)^2 + (Y - yj)^2 = (rho - rj)^2.
+    // Differences of the three equations are linear, leaving a line P + t D in (X, Y, rho) space
+    // that is intersected with the cone of c1. Double precision keeps the quadratic well conditioned.
+    const double x[3] = { c1.center.x, c2.center.x, c3.center.x };
+    const double y[3] = { c1.center.y, c2.center.y, c3.center.y };
+    const double r[3] = { c1.radius, c2.radius, c3.radius };
+    double K[3];
+    for (int j = 0; j < 3; ++j) {
+        K[j] = x[j] * x[j] + y[j] * y[j] - r[j] * r[j];
+    }
+
+    double a[2][3], rhs[2];
+    for (int j = 1; j <= 2; ++j) {
+        a[j - 1][0] = -2.0 * (x[j] - x[0]);
+        a[j - 1][1] = -2.0 * (y[j] - y[0]);
+        a[j - 1][2] = 2.0 * (r[j] - r[0]);
+        rhs[j - 1] = -(K[j] - K[0]);
+    }
+
+    const double D[3] = {
+        a[0][1] * a[1][2] - a[0][2] * a[1][1],
+        a[0][2] * a[1][0] - a[0][0] * a[1][2],
+        a[0][0] * a[1][1] - a[0][1] * a[1][0]
+    };
+    double scale = 1e-12;
+    for (const auto& row : a) {
+        for (double v : row) scale = std::max(scale, std::fabs(v));
+    }
+    double dLenSq = D[0] * D[0] + D[1] * D[1] + D[2] * D[2];
+    if (std::sqrt(dLenSq) < 1e-9 * scale * scale) {
+        // Common tangent lines instead of Apollonius circles (e.g. collinear centers with linear radii)
+        return false;
+    }
+
+    // Minimum-norm particular solution P = A^T (A A^T)^-1 rhs; det(A A^T) = |D|^2
+    double g00 = a[0][0] * a[0][0] + a[0][1] * a[0][1] + a[0][2] * a[0][2];
+    double g01 = a[0][0] * a[1][0] + a[0][1] * a[1][1] + a[0][2] * a[1][2];
+    double g11 = a[1][0] * a[1][0] + a[1][1] * a[1][1] + a[1][2] * a[1][2];
+    double w0 = (g11 * rhs[0] - g01 * rhs[1]) / dLenSq;
+    double w1 = (g00 * rhs[1] - g01 * rhs[0]) / dLenSq;
+    double P[3];
+    for (int k = 0; k < 3; ++k) {
+        P[k] = w0 * a[0][k] + w1 * a[1][k];
+    }
+
+    auto lorentz = [](const double* u, const double* v) { return u[0] * v[0] + u[1] * v[1] - u[2] * v[2]; };
+    double qa = lorentz(D, D);
+    double qb = 2.0 * lorentz(P, D) - 2.0 * x[0] * D[0] - 2.0 * y[0] * D[1] + 2.0 * r[0] * D[2];
+    double qc = lorentz(P, P) - 2.0 * x[0] * P[0] - 2.0 * y[0] * P[1] + 2.0 * r[0] * P[2] + K[0];
+    if (std::fabs(qa) < 1e-12 * std::max(1.0, std::fabs(qb))) {
+        return false;
+    }
+    double disc = qb * qb - 4.0 * qa * qc;
+    if (disc < 0.0) {
+        return false;
+    }
+
+    double sq = std::sqrt(disc);
+    const double roots[2] = { (-qb + sq) / (2.0 * qa), (-qb - sq) / (2.0 * qa) };
+    Vector2* outs[2] = { &outA, &outB };
+    for (int k = 0; k < 2; ++k) {
+        double X = P[0] + roots[k] * D[0];
+        double Y = P[1] + roots[k] * D[1];
+        double rho = P[2] + roots[k] * D[2];
+        double vx = X - x[1];
+        double vy = Y - y[1];
+        double d = std::sqrt(vx * vx + vy * vy);
+        if (d < 1e-9) {
+            return false;
+        }
+        // Enclosing tangency (rho > r) touches on the far side of c2, external tangency on the near side
+        double s = (rho - r[1] >= 0.0) ? 1.0 : -1.0;
+        *outs[k] = {
+            static_cast<float>(x[1] - s * r[1] * vx / d),
+            static_cast<float>(y[1] - s * r[1] * vy / d)
+        };
+    }
+    return true;
+}
+
+std::vector<AdmissibilityViolation> CircleSkinning::checkAdmissible(const std::vector<CircleData>& circles) {
+    std::vector<AdmissibilityViolation> violations;
+    int n = static_cast<int>(circles.size());
+    if (n < 2) return violations;
+
+    const int samples = 180;
+    auto perimeterPoint = [&](int i, int k) {
+        float angle = 2.0f * PI * k / samples;
+        return Vector2{ circles[i].center.x + circles[i].radius * cosf(angle),
+                        circles[i].center.y + circles[i].radius * sinf(angle) };
+    };
+    auto strictlyInside = [&](const Vector2& p, int j) {
+        return Vector2Distance(p, circles[j].center) < circles[j].radius * (1.0f - 1e-5f);
+    };
+
+    // 1. No circle is contained in the union of the others (sampled along its perimeter)
+    for (int i = 0; i < n; ++i) {
+        bool covered = true;
+        for (int k = 0; k < samples && covered; ++k) {
+            Vector2 p = perimeterPoint(i, k);
+            bool inAny = false;
+            for (int j = 0; j < n && !inAny; ++j) {
+                inAny = (j != i) && strictlyInside(p, j);
+            }
+            covered = inAny;
+        }
+        if (covered) {
+            violations.push_back({ Label("Circle", i) + " is completely covered by the other circles.", { i } });
+        }
+    }
+
+    // 2. Circles more than two steps apart in the sequence are disjoint
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 3; j < n; ++j) {
+            if (Vector2Distance(circles[i].center, circles[j].center) < circles[i].radius + circles[j].radius) {
+                violations.push_back({ Label("Circle", i) + " and " + Label("Circle", j) +
+                    " are not neighbours but overlap.", { i, j } });
+            }
+        }
+    }
+
+    // 3. The overlap of d(i-1) and d(i+1) lies inside d(i)
+    for (int i = 1; i < n - 1; ++i) {
+        int a = i - 1, b = i + 1;
+        const auto& cA = circles[a];
+        const auto& cB = circles[b];
+        float dist = Vector2Distance(cA.center, cB.center);
+        if (dist >= cA.radius + cB.radius || dist < 1e-6f) continue;
+
+        std::vector<Vector2> lens;
+        for (int k = 0; k < samples; ++k) {
+            Vector2 pa = perimeterPoint(a, k);
+            if (strictlyInside(pa, b)) lens.push_back(pa);
+            Vector2 pb = perimeterPoint(b, k);
+            if (strictlyInside(pb, a)) lens.push_back(pb);
+        }
+        // Corners of the lens: the two intersection points of the boundaries
+        if (dist > fabsf(cA.radius - cB.radius)) {
+            Vector2 e = Vector2Scale(Vector2Subtract(cB.center, cA.center), 1.0f / dist);
+            float along = (dist * dist + cA.radius * cA.radius - cB.radius * cB.radius) / (2.0f * dist);
+            float half = sqrtf(std::max(cA.radius * cA.radius - along * along, 0.0f));
+            Vector2 mid = Vector2Add(cA.center, Vector2Scale(e, along));
+            Vector2 perp = { -e.y, e.x };
+            lens.push_back(Vector2Add(mid, Vector2Scale(perp, half)));
+            lens.push_back(Vector2Subtract(mid, Vector2Scale(perp, half)));
+        }
+
+        float limit = circles[i].radius * (1.0f + 1e-4f);
+        bool contained = std::all_of(lens.begin(), lens.end(), [&](const Vector2& p) {
+            return Vector2Distance(p, circles[i].center) <= limit;
+        });
+        if (!contained) {
+            violations.push_back({ "The overlap of " + Label("Circle", a) + " and " + Label("Circle", b) +
+                " sticks out of " + Label("Circle", i) + ".", { a, b, i } });
+        }
+    }
+
+    return violations;
+}
+
+std::vector<AdmissibilityViolation> CircleSkinning::checkAdmissible3D(const std::vector<SphereData3D>& spheres) {
+    std::vector<AdmissibilityViolation> violations;
+    int n = static_cast<int>(spheres.size());
+    if (n < 2) return violations;
+
+    static const std::vector<Vector3> directions = FibonacciSphere(500);
+    auto surfacePoint = [&](int i, const Vector3& dir) {
+        return Vector3Add(spheres[i].center, Vector3Scale(dir, spheres[i].radius));
+    };
+    auto strictlyInside = [&](const Vector3& p, int j) {
+        return Vector3Distance(p, spheres[j].center) < spheres[j].radius * (1.0f - 1e-5f);
+    };
+
+    // 1. No sphere is contained in the union of the others (sampled over its surface)
+    for (int i = 0; i < n; ++i) {
+        bool covered = true;
+        for (size_t k = 0; k < directions.size() && covered; ++k) {
+            Vector3 p = surfacePoint(i, directions[k]);
+            bool inAny = false;
+            for (int j = 0; j < n && !inAny; ++j) {
+                inAny = (j != i) && strictlyInside(p, j);
+            }
+            covered = inAny;
+        }
+        if (covered) {
+            violations.push_back({ Label("Sphere", i) + " is completely covered by the other spheres.", { i } });
+        }
+    }
+
+    // 2. Spheres more than two steps apart in the sequence are disjoint
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 3; j < n; ++j) {
+            if (Vector3Distance(spheres[i].center, spheres[j].center) < spheres[i].radius + spheres[j].radius) {
+                violations.push_back({ Label("Sphere", i) + " and " + Label("Sphere", j) +
+                    " are not neighbours but overlap.", { i, j } });
+            }
+        }
+    }
+
+    // 3. The overlap of s(i-1) and s(i+1) lies inside s(i)
+    for (int i = 1; i < n - 1; ++i) {
+        int a = i - 1, b = i + 1;
+        const auto& sA = spheres[a];
+        const auto& sB = spheres[b];
+        float dist = Vector3Distance(sA.center, sB.center);
+        if (dist >= sA.radius + sB.radius || dist < 1e-6f) continue;
+
+        std::vector<Vector3> lens;
+        for (const auto& dir : directions) {
+            Vector3 pa = surfacePoint(a, dir);
+            if (strictlyInside(pa, b)) lens.push_back(pa);
+            Vector3 pb = surfacePoint(b, dir);
+            if (strictlyInside(pb, a)) lens.push_back(pb);
+        }
+        // Rim of the lens: the intersection circle of the two spheres
+        if (dist > fabsf(sA.radius - sB.radius)) {
+            Vector3 e = Vector3Scale(Vector3Subtract(sB.center, sA.center), 1.0f / dist);
+            float along = (dist * dist + sA.radius * sA.radius - sB.radius * sB.radius) / (2.0f * dist);
+            float rimRadius = sqrtf(std::max(sA.radius * sA.radius - along * along, 0.0f));
+            Vector3 mid = Vector3Add(sA.center, Vector3Scale(e, along));
+            Vector3 u = AnyPerpendicular(e);
+            Vector3 v = Vector3CrossProduct(e, u);
+            const int rimSamples = 120;
+            for (int k = 0; k < rimSamples; ++k) {
+                float angle = 2.0f * PI * k / rimSamples;
+                Vector3 dir = Vector3Add(Vector3Scale(u, cosf(angle)), Vector3Scale(v, sinf(angle)));
+                lens.push_back(Vector3Add(mid, Vector3Scale(dir, rimRadius)));
+            }
+        }
+
+        float limit = spheres[i].radius * (1.0f + 1e-4f);
+        bool contained = std::all_of(lens.begin(), lens.end(), [&](const Vector3& p) {
+            return Vector3Distance(p, spheres[i].center) <= limit;
+        });
+        if (!contained) {
+            violations.push_back({ "The overlap of " + Label("Sphere", a) + " and " + Label("Sphere", b) +
+                " sticks out of " + Label("Sphere", i) + ".", { a, b, i } });
+        }
+    }
+
+    return violations;
+}
+
 SkinningResult CircleSkinning::computeSkinning(
     const std::vector<CircleData>& circles,
     float tangentScale,
@@ -165,12 +445,14 @@ SkinningResult CircleSkinning::computeSkinning(
     }
 
     // 2. Compute radical centers for all triplets (n - 2 triplets)
+    std::vector<bool> hasRadicalCenter(n >= 3 ? n - 2 : 0, false);
     if (n >= 3) {
         result.radicalCenters.resize(n - 2);
         for (size_t i = 1; i < n - 1; ++i) {
             Vector2 rc;
             if (computeRadicalCenter(circles[i - 1], circles[i], circles[i + 1], rc)) {
                 result.radicalCenters[i - 1] = rc;
+                hasRadicalCenter[i - 1] = true;
             } else {
                 // If collinear, position a virtual center far along the perpendicular bisector
                 Vector2 dir = NormalizeSafe(Vector2Subtract(circles[i + 1].center, circles[i - 1].center));
@@ -218,6 +500,7 @@ SkinningResult CircleSkinning::computeSkinning(
 
         // Axis of similitude line: A*x + B*y + C = 0
         Vector2 pole = cB.center;
+        bool poleDegenerate = false;
         bool foundAxis = false;
         Vector2 axisPt1, axisPt2;
 
@@ -253,32 +536,46 @@ SkinningResult CircleSkinning::computeSkinning(
             if (fabsf(dL) > 1e-3f) {
                 // Pole of axis of similitude with respect to circle cB
                 pole = Vector2Add(cB.center, Vector2Scale(axisNormal, (cB.radius * cB.radius) / dL));
+            } else {
+                // Axis passes through the center of cB (e.g. collinear centers), the pole is at infinity
+                poleDegenerate = true;
             }
         }
 
-        // The line through radical center R and pole P intersects circle cB at the two Apollonius contact points
-        Vector2 lineDir = NormalizeSafe(Vector2Subtract(pole, R));
-        if (Vector2Length(Vector2Subtract(pole, R)) < 1e-3f || fabsf(lineDir.x) < 1e-6f && fabsf(lineDir.y) < 1e-6f) {
-            lineDir = NormalizeSafe(Vector2Subtract(cB.center, R));
-        }
-
-        Vector2 w = Vector2Subtract(R, cB.center);
-        float B_coeff = Vector2DotProduct(lineDir, w);
-        float C_coeff = Vector2DotProduct(w, w) - cB.radius * cB.radius;
-        float disc = B_coeff * B_coeff - C_coeff;
+        // Without a finite radical center or pole the construction below collapses to the
+        // perpendicular diameter, which is only right for equal radii. Solve exactly instead.
+        bool useExact = !hasRadicalCenter[i - 1] || poleDegenerate;
 
         Vector2 cand1, cand2;
-        if (disc >= 0.0f) {
-            float sqrtDisc = sqrtf(disc);
-            float s1 = -B_coeff - sqrtDisc;
-            float s2 = -B_coeff + sqrtDisc;
-            cand1 = Vector2Add(R, Vector2Scale(lineDir, s1));
-            cand2 = Vector2Add(R, Vector2Scale(lineDir, s2));
+        if (useExact) {
+            if (!computeApolloniusContacts(cA, cB, cC, cand1, cand2)) {
+                // Apollonius circles degenerate to the common tangent lines of all three circles
+                ComputeExternalBitangentContacts(cB, cC, cand1, cand2);
+            }
         } else {
-            // Fallback: project onto circle
-            Vector2 perp = { -lineDir.y, lineDir.x };
-            cand1 = Vector2Add(cB.center, Vector2Scale(perp, cB.radius));
-            cand2 = Vector2Add(cB.center, Vector2Scale(perp, -cB.radius));
+            // The line through radical center R and pole P intersects circle cB at the two Apollonius contact points
+            Vector2 lineDir = NormalizeSafe(Vector2Subtract(pole, R));
+            if (Vector2Length(Vector2Subtract(pole, R)) < 1e-3f || fabsf(lineDir.x) < 1e-6f && fabsf(lineDir.y) < 1e-6f) {
+                lineDir = NormalizeSafe(Vector2Subtract(cB.center, R));
+            }
+
+            Vector2 w = Vector2Subtract(R, cB.center);
+            float B_coeff = Vector2DotProduct(lineDir, w);
+            float C_coeff = Vector2DotProduct(w, w) - cB.radius * cB.radius;
+            float disc = B_coeff * B_coeff - C_coeff;
+
+            if (disc >= 0.0f) {
+                float sqrtDisc = sqrtf(disc);
+                float s1 = -B_coeff - sqrtDisc;
+                float s2 = -B_coeff + sqrtDisc;
+                cand1 = Vector2Add(R, Vector2Scale(lineDir, s1));
+                cand2 = Vector2Add(R, Vector2Scale(lineDir, s2));
+            } else {
+                // Fallback: project onto circle
+                Vector2 perp = { -lineDir.y, lineDir.x };
+                cand1 = Vector2Add(cB.center, Vector2Scale(perp, cB.radius));
+                cand2 = Vector2Add(cB.center, Vector2Scale(perp, -cB.radius));
+            }
         }
 
         // Ensure points lie strictly on circle perimeter
@@ -294,7 +591,15 @@ SkinningResult CircleSkinning::computeSkinning(
         float dist2 = Vector2Distance(cand2, R);
 
         Vector2 p_left, p_right;
-        if (cross > 1e-4f) {
+        if (useExact) {
+            // R may be a virtual point, so split by side of the travel direction instead
+            Vector2 centerDir = NormalizeSafe(Vector2Subtract(cC.center, cA.center));
+            Vector2 leftPerp = { -centerDir.y, centerDir.x };
+            bool firstIsLeft = Vector2DotProduct(Vector2Subtract(cand1, cB.center), leftPerp) >=
+                               Vector2DotProduct(Vector2Subtract(cand2, cB.center), leftPerp);
+            p_left = firstIsLeft ? cand1 : cand2;
+            p_right = firstIsLeft ? cand2 : cand1;
+        } else if (cross > 1e-4f) {
             // CCW turn: point closer to radical center is in left group
             if (dist1 <= dist2) {
                 p_left = cand1;
@@ -509,13 +814,19 @@ SphereSkinningResult3D CircleSkinning::computeSkinning3D(
         Vector3 planeNormal = Vector3CrossProduct(vIn, vOut);
         float planeNormalLen = Vector3Length(planeNormal);
 
+        Vector3 lineDir = NormalizeSafe3D(Vector3Subtract(oNext, oPrev), NormalizeSafe3D(vIn));
+
         Vector3 circCenter = oCurr;
         float circRadius = rCurr;
-        Vector3 circNormal = Vector3Normalize(Vector3Add(vIn, vOut));
+        Vector3 circNormal = lineDir;
 
-        if (planeNormalLen > 1e-4f) {
-            Vector3 N_P = Vector3Scale(planeNormal, 1.0f / planeNormalLen);
-            Vector3 xAxis = Vector3Normalize(vIn);
+        {
+            // Plane P_i through the three centers. Collinear centers lie in infinitely many such planes;
+            // by rotational symmetry about the center line any of them yields the same touching circle.
+            Vector3 N_P = (planeNormalLen > 1e-4f * Vector3Length(vIn) * Vector3Length(vOut))
+                ? Vector3Scale(planeNormal, 1.0f / planeNormalLen)
+                : AnyPerpendicular(lineDir);
+            Vector3 xAxis = NormalizeSafe3D(vIn, lineDir);
             Vector3 yAxis = Vector3CrossProduct(N_P, xAxis);
 
             // 2D projection on plane P_i with origin at oCurr
@@ -569,8 +880,9 @@ SphereSkinningResult3D CircleSkinning::computeSkinning3D(
         Vector3 D = (d > 1e-4f) ? Vector3Scale(dVec, 1.0f / d) : Vector3{ 0.0f, 1.0f, 0.0f };
 
         float ratio = std::clamp((rPrev - rLast) / std::max(d, 1e-3f), -0.99f, 0.99f);
+        // Tangent cone contact: offset from oLast toward oPrev is rLast * (rLast - rPrev) / d
         float hLast = rLast * ratio;
-        Vector3 centerLast = Vector3Subtract(oLast, Vector3Scale(D, hLast));
+        Vector3 centerLast = Vector3Add(oLast, Vector3Scale(D, hLast));
         float radiusLast = sqrtf(std::max(0.01f, rLast * rLast - hLast * hLast));
 
         Vector3 uPrev = result.touchingCircles[last - 1].u;

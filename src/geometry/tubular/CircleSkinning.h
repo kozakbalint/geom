@@ -83,6 +83,12 @@ struct SphereSkinningResult3D {
     std::vector<SurfacePatch3D> patches;
 };
 
+// A violated condition of Definition 1 (admissible circle/sphere sequence)
+struct AdmissibilityViolation {
+    std::string message;
+    std::vector<int> indices; // Offending circles/spheres (0-based)
+};
+
 class CircleSkinning {
 public:
     // Computes circle skinning for a sequence of 2D circles (Section 3)
@@ -138,6 +144,20 @@ public:
         const CircleData& c3,
         Vector2& outCenter
     );
+
+    // Contact points on c2 of the two equally oriented Apollonius circles of (c1, c2, c3),
+    // solved exactly in cyclographic (x, y, r) space. Works for collinear centers too.
+    static bool computeApolloniusContacts(
+        const CircleData& c1,
+        const CircleData& c2,
+        const CircleData& c3,
+        Vector2& outA,
+        Vector2& outB
+    );
+
+    // Checks the conditions of Definition 1; an empty result means the sequence is admissible
+    static std::vector<AdmissibilityViolation> checkAdmissible(const std::vector<CircleData>& circles);
+    static std::vector<AdmissibilityViolation> checkAdmissible3D(const std::vector<SphereData3D>& spheres);
 };
 
 } // namespace core

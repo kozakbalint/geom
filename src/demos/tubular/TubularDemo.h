@@ -49,6 +49,11 @@ private:
     void loadPreset(int presetIndex);
     void recomputeSkin();
 
+    // Definition 1 violations for the current view (empty for Disk Bézier, which has no such requirement)
+    const std::vector<core::AdmissibilityViolation>& activeViolations() const;
+    bool isInadmissible(int index) const;
+    void drawAdmissibilityBadge();
+
     // 2D Coordinate conversions (Y is UP)
     Vector2 worldToScreen2D(const Vector2& world) const;
     Vector2 screenToWorld2D(const Vector2& screen) const;
@@ -87,6 +92,8 @@ private:
     // Skinning results cache
     core::SkinningResult currentSkin2D;
     core::SphereSkinningResult3D currentSkin3D;
+    std::vector<core::AdmissibilityViolation> violations2D;
+    std::vector<core::AdmissibilityViolation> violations3D;
 
     // Algorithm selection & Disk Bézier state
     TubularAlgorithm currentAlgorithm{ TubularAlgorithm::CIRCLE_SKINNING };
